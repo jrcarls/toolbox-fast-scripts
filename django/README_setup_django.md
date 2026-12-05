@@ -49,17 +49,20 @@ Script de inicialização de projetos Django com uma stack moderna e pré-config
 
 ## Como usar
 
-### Passando o nome do projeto como argumento
+### Com o comando `tb` instalado (recomendado)
+
+```bash
+tb django meu_projeto
+# ou em modo interativo:
+tb django
+```
+
+### Executando o script diretamente
 
 ```bash
 bash setup_django.sh meu_projeto
-```
-
-### Modo interativo (sem argumento)
-
-```bash
+# ou em modo interativo:
 bash setup_django.sh
-# Nome do projeto: meu_projeto
 ```
 
 ### Após a execução

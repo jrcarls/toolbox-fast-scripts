@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Cores
+BOLD='\033[1m'
+CYAN='\033[0;36m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+RED='\033[0;31m'
+DIM='\033[2m'
+RESET='\033[0m'
+
+# Resolve o diretório real do repositório mesmo quando chamado via symlink
+resolve_repo_dir() {
+    local source="${BASH_SOURCE[0]}"
+    while [ -L "$source" ]; do
+        local dir
+        dir="$(cd -P "$(dirname "$source")" && pwd)"
+        source="$(readlink "$source")"
+        [[ "$source" != /* ]] && source="$dir/$source"
+    done
+    cd -P "$(dirname "$source")" && pwd
+}
+
+REPO_DIR="$(resolve_repo_dir)"
+
+# Encontra o script de setup para uma stack (pasta)
+find_stack_script() {
+    local stack="$1"
+    local stack_dir="$REPO_DIR/$stack"
+
+    [ -d "$stack_dir" ] || return 1
+
+    if [ -f "$stack_dir/setup_${stack}.sh" ]; then
+        echo "$stack_dir/setup_${stack}.sh"
+        return 0
+    fi
+
+    local script
+    for script in "$stack_dir"/setup_*.sh; do
+        if [ -f "$script" ]; then
+            echo "$script"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+# Lista os nomes das stacks disponíveis
+list_stacks() {
+    local dir stack
+    for dir in "$REPO_DIR"/*/; do
+        [ -d "$dir" ] || continue
+        stack="$(basename "$dir")"
+        [[ "$stack" == .* ]] && continue
+        if find_stack_script "$stack" >/dev/null 2>&1; then
+            echo "$stack"
+        fi
+    done | sort
+}
+
+# Extrai uma breve descrição do README da stack, se existir
+stack_description() {
+    local stack="$1"
+    local readme
+    for readme in "$REPO_DIR/$stack"/README*.md "$REPO_DIR/$stack"/readme*.md; do
+        if [ -f "$readme" ]; then
+            awk '
+                NR == 1 && /^#/ { next }
+                /^[[:space:]]*$/ { next }
+                /^#/ { exit }
+                { print; exit }
+            ' "$readme"
+            return 0
+        fi
+    done
+}
+
+cmd_list() {
+    local stacks=()
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] && stacks+=("$line")
+    done < <(list_stacks)
+
+    echo ""
+    echo -e "${BOLD}${CYAN}Toolbox Scripts${RESET} ${DIM}($REPO_DIR)${RESET}"
+    echo ""
+
+    if [ "${#stacks[@]}" -eq 0 ]; then
+        echo -e "  ${YELLOW}Nenhuma stack encontrada.${RESET}"
+        echo ""
+        return 0
+    fi
+
+    echo -e "${BOLD}Stacks disponíveis:${RESET}"
+    local stack desc
+    for stack in "${stacks[@]}"; do
+        desc="$(stack_description "$stack")"
+        if [ -n "$desc" ]; then
+            printf "  ${GREEN}%-14s${RESET} %s\n" "$stack" "$desc"
+        else
+            printf "  ${GREEN}%-14s${RESET}\n" "$stack"
+        fi
+    done
+    echo ""
+    echo -e "Use: ${CYAN}tb <stack> [argumentos...]${RESET}"
+    echo ""
+}
+
+cmd_help() {
+    echo ""
+    echo -e "${BOLD}${CYAN}tb${RESET} — Toolbox Fast Scripts"
+    echo ""
+    echo -e "${BOLD}Uso:${RESET}"
+    echo -e "  ${CYAN}tb <stack> [args...]${RESET}   Executa o setup da stack no diretório atual"
+    echo -e "  ${CYAN}tb${RESET}                     Abre o menu interativo de stacks"
+    echo -e "  ${CYAN}tb list${RESET}                Lista todas as stacks disponíveis"
+    echo -e "  ${CYAN}tb update${RESET}              Atualiza o repositório (git pull)"
+    echo -e "  ${CYAN}tb uninstall${RESET}           Remove o comando tb do sistema"
+    echo -e "  ${CYAN}tb help${RESET}                Exibe esta ajuda"
+    echo ""
+    echo -e "${BOLD}Exemplos:${RESET}"
+    echo -e "  tb django meu_projeto"
+    echo -e "  tb django"
+    echo ""
+}
+
+cmd_update() {
+    if [ ! -d "$REPO_DIR/.git" ]; then
+        echo -e "${RED}Erro:${RESET} $REPO_DIR não é um repositório Git." >&2
+        exit 1
+    fi
+    echo -e "${CYAN}Atualizando Toolbox Scripts em ${REPO_DIR}...${RESET}"
+    git -C "$REPO_DIR" pull --ff-only
+    echo -e "${GREEN}✓ Atualizado com sucesso!${RESET}"
+}
+
+cmd_uninstall() {
+    if [ -f "$REPO_DIR/install.sh" ]; then
+        exec bash "$REPO_DIR/install.sh" --uninstall
+    else
+        echo -e "${RED}Erro:${RESET} install.sh não encontrado em $REPO_DIR." >&2
+        exit 1
+    fi
+}
+
+cmd_interactive() {
+    local stacks=()
+    local line
+    while IFS= read -r line; do
+        [ -n "$line" ] && stacks+=("$line")
+    done < <(list_stacks)
+
+    if [ "${#stacks[@]}" -eq 0 ]; then
+        echo -e "${YELLOW}Nenhuma stack encontrada em $REPO_DIR.${RESET}"
+        exit 1
+    fi
+
+    echo ""
+    echo -e "${BOLD}${CYAN}Toolbox Scripts${RESET}"
+    echo ""
+    local i=1 stack desc
+    for stack in "${stacks[@]}"; do
+        desc="$(stack_description "$stack")"
+        if [ -n "$desc" ]; then
+            printf "  ${CYAN}%d)${RESET} ${GREEN}%-12s${RESET} %s\n" "$i" "$stack" "$desc"
+        else
+            printf "  ${CYAN}%d)${RESET} ${GREEN}%s${RESET}\n" "$i" "$stack"
+        fi
+        i=$((i + 1))
+    done
+    echo ""
+    echo -e -n "  ${BOLD}Escolha uma stack (número ou nome, Enter para sair):${RESET} "
+    read -r choice
+
+    [ -z "$choice" ] && exit 0
+
+    local selected=""
+    if [[ "$choice" =~ ^[0-9]+$ ]]; then
+        if [ "$choice" -ge 1 ] && [ "$choice" -le "${#stacks[@]}" ]; then
+            selected="${stacks[$((choice - 1))]}"
+        fi
+    else
+        selected="$choice"
+    fi
+
+    local script
+    if [ -n "$selected" ] && script="$(find_stack_script "$selected")"; then
+        exec bash "$script"
+    else
+        echo -e "${RED}Stack inválida:${RESET} '$choice'" >&2
+        exit 1
+    fi
+}
+
+main() {
+    if [ "$#" -eq 0 ]; then
+        if [ -t 0 ] && [ -t 1 ]; then
+            cmd_interactive
+        else
+            cmd_help
+        fi
+        exit 0
+    fi
+
+    local cmd="$1"
+    shift
+
+    case "$cmd" in
+        list|-l|--list)
+            cmd_list
+            ;;
+        update|upgrade)
+            cmd_update
+            ;;
+        uninstall)
+            cmd_uninstall
+            ;;
+        help|-h|--help)
+            cmd_help
+            ;;
+        *)
+            local script
+            if script="$(find_stack_script "$cmd")"; then
+                exec bash "$script" "$@"
+            else
+                echo -e "${RED}Erro:${RESET} stack '${cmd}' não encontrada." >&2
+                echo "" >&2
+                cmd_list >&2
+                exit 1
+            fi
+            ;;
+    esac
+}
+
+main "$@"
